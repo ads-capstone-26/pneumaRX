@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PneumaRX</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <a class="brand" href="/" aria-label="PneumaRX home">Pneuma<span class="rx">RX</span></a>
+      <span id="connection" class="connection">Connecting…</span>
+    </header>
+    <main>
+      <section class="intro">
+        <h1>Ask your data</h1>
+        <p>View results, SQL, and review details.</p>
+      </section>
+      <div id="context" class="context"></div>
+      <form id="query-form">
+        <label for="question">Your question</label>
+        <textarea id="question" rows="3" maxlength="12000" placeholder="How many distinct hospital admissions are recorded?" required></textarea>
+        <div class="composer-bottom"><span>Ask a complete question each time.</span><button id="submit" type="submit" disabled>Run query</button></div>
+      </form>
+      <button id="example" class="example" type="button" disabled>Try an example</button>
+      <p id="progress" role="status" aria-live="polite"></p>
+      <p id="error" role="alert" hidden></p>
+      <section id="results" aria-label="Query results" aria-live="polite"></section>
+    </main>
+  </div>
+</body>
+</html>

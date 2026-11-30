@@ -2,22 +2,62 @@
 
 PneumaRX 是基于 Pneuma-Seeker 的临床数据查询工作流：检索相关表 → 生成 IntentSpec → 生成并只读执行 SQL → 核查结果。默认使用多路 BM25 top-5 初选、限量关联补表及一次拒答前补查，并使用 hybrid reviewer，支持 MIMIC-III 及显式配置的数据集。
 
-## 安装与运行
+## 队友本地配置与启动
 
-需要 Python 3.12+ 和 uv。在仓库根目录执行：
+需要 Python 3.12+ 和 uv。获取仓库后，在仓库根目录操作；不依赖原来的 Seeker UI，也不需要 Node/npm。
+
+### 1. 安装依赖
 
 ```bash
+cd /path/to/pneumaRX
 uv sync --frozen --all-packages --extra live
+```
+
+### 2. 集中配置 `.env`
+
+首次配置时复制模板；已有 `.env` 时直接编辑，不要覆盖：
+
+```bash
 cp .env.example .env
 ```
 
-在 `.env` 中设置模型与 API key。离线示例使用虚构数据，不调用模型：
+所有本地配置集中在根目录 `.env`。例如使用 OpenAI：
 
-```bash
-uv run python main.py demo --output runs/demo.json
+```dotenv
+USE_AZURE_LLM=false
+OPENAI_API_KEY=your-api-key
+OPENAI_BASE_URL=https://api.openai.com/v1
+LLM_PATH=gpt-6.1-terra
+PNEUMARX_UI_PORT=8765
+PNEUMARX_DB=data/mimic_iii/mimic_iii.db
+PNEUMARX_DATASET=mimic_iii
+PNEUMARX_DATASET_CONFIG=
+PNEUMARX_QUERY_TIMEOUT=600
 ```
 
-准备本地 MIMIC-III 数据：
+把 `OPENAI_API_KEY` 换成自己的 key，`LLM_PATH` 换成团队账号可访问的模型。Azure 用户设置 `USE_AZURE_LLM=true`，填写模板中的 Azure key、endpoint、API version；`LLM_PATH` 使用 Azure deployment 名称。
+
+`.env` 已被 Git 忽略；队友共享 `.env.example`，各自保管 `.env`。凭据只由后端读取，前端没有独立的 env 文件，也不需要配置 API key。
+
+**配置优先级：命令行参数 > 已导出的环境变量 > `.env` > 内置默认值。** 旧终端中的 `OPENAI_API_KEY`、`USE_AZURE_LLM`、`LLM_PATH` 或旧实验变量 `FIGURE3_LLM_MODEL` 可能覆盖 `.env`；后者在环境配置中优先于 `LLM_PATH`。若要使用 `.env` 中的设置，先在当前终端执行：
+
+```bash
+unset OPENAI_API_KEY OPENAI_BASE_URL USE_AZURE_LLM LLM_PATH FIGURE3_LLM_MODEL
+```
+
+检查实际生效的模型、数据库路径、端口，以及 key 来自环境还是 `.env`：
+
+```bash
+sh ui/start.sh --check-config
+```
+
+此命令不会输出 key，也不会调用模型或查询数据库。`.env` 修改后需重启服务。
+
+### 3. 准备数据库
+
+数据库不会随 Git 仓库分发。已有数据库时，在 `.env` 的 `PNEUMARX_DB` 填自己的路径。相对路径以仓库根目录为基准，包含空格时用引号包裹。
+
+从本地 MIMIC-III CSV 创建默认数据库：
 
 ```bash
 uv run python main.py data-processing all \
@@ -25,16 +65,57 @@ uv run python main.py data-processing all \
   --db data/mimic_iii/mimic_iii.db --output runs/preparation.json
 ```
 
-使用已批准的数据处理端点运行真实查询：
+其他数据集需要同时设置 `PNEUMARX_DATASET` 和 `PNEUMARX_DATASET_CONFIG`；配置格式见 `examples/datasets/`。`PNEUMARX_*` 运行参数由 UI 启动器读取；直接使用各组件 CLI 时，数据库和数据集仍通过 `--db`、`--dataset` 等参数传入。
+
+### 4. 启动前端和后端
 
 ```bash
+sh ui/start.sh
+```
+
+打开 <http://127.0.0.1:8765>（修改端口时使用对应地址）。保持终端开启，Ctrl+C 停止服务。
+
+| 部分 | 文件 / 地址 | 启动方式 |
+| --- | --- | --- |
+| 英文灰白色前端 | `ui/index.html`、`ui/app.js`、`ui/style.css` | 同一条 `sh ui/start.sh` |
+| 后端 API | `ui/server.py`，`POST /api/query` | 同一条 `sh ui/start.sh` |
+| 查询流程 | `main.py run` | 后端收到问题后自动调用 |
+
+真实模式会将查询所需上下文发送至 `.env` 配置的模型服务，使用团队已批准的端点。前端与 API 同源，不需要额外配置 CORS 或前端 API 地址。
+
+首次可输入 `How many distinct hospital admissions are recorded?`，查看结果、View SQL 和 Review details。每次问题独立执行。
+
+### 离线演示与常见问题
+
+没有 key 或数据库时，也能测试完整的虚构数据示例：
+
+```bash
+sh ui/start.sh --demo --port 8766
+```
+
+打开 <http://127.0.0.1:8766>，保留预填问题并点击 Run query。离线模式仅支持该题，不调用模型。
+
+- **端口被占用**：使用已运行的页面，或在原终端 Ctrl+C；也可用 `sh ui/start.sh --port 8767`。
+- **配置没生效**：重启服务，并用 `--check-config` 检查；确认终端没有旧变量覆盖 `.env`。
+- **数据库不存在**：检查 `PNEUMARX_DB`，或先运行数据导入；仓库不包含数据库。
+- **模型调用失败**：检查 key、模型访问权限、服务商与 endpoint；Azure 的模型名是 deployment 名称。
+- **修改界面**：HTML/CSS/JS 修改后刷新浏览器；Python 或 `.env` 修改后重启。
+
+旧 Open WebUI 连接方式及更多参数见 [ui/README.md](ui/README.md)。
+
+## 不使用 UI：命令行运行
+
+命令行组件也从根 `.env` 读取模型凭据：
+
+```bash
+uv run python main.py demo --output runs/demo.json
 uv run python main.py run \
   --question 'How many distinct hospital admissions are recorded?' \
   --db data/mimic_iii/mimic_iii.db \
   --allow-private-llm --output runs/answer.json
 ```
 
-`--model` 指定模型；`--table-top-k` 调整检索数量；`--table-retrieval all` 使用全表；`--reviewer sanity|llm|hybrid|pending` 选择复核方式。各组件的参数见 `python main.py <组件> --help`。
+`--model` 指定模型；`--table-top-k` 调整检索数量；`--table-retrieval all` 使用全表；`--reviewer sanity|llm|hybrid|pending` 选择复核方式。参数见 `python main.py <组件> --help`。
 
 ## 代码结构
 

@@ -1,0 +1,66 @@
+:root{font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#393939;background:#fafafa;font-synthesis:none;line-height:1.6}
+
+*{box-sizing:border-box}
+body{margin:0}
+button,textarea{font:inherit}
+button,a,summary{-webkit-tap-highlight-color:transparent}
+button{cursor:pointer}
+button:disabled{cursor:wait;opacity:.5}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #b1b1b1;outline-offset:4px}
+.shell{max-width:900px;margin:auto;padding:0 32px}
+header{display:flex;align-items:center;justify-content:space-between;padding:26px 0;border-bottom:1px solid #e7e7e7;gap:16px}
+.brand{display:flex;align-items:center;text-decoration:none;color:#404040;font-size:23px;font-weight:650;letter-spacing:-.8px}
+.rx{color:#7e7e7e}
+.connection{font-size:12px;color:#787878}
+.connection.ready:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#9b9b9b;margin-right:7px}
+main{max-width:740px;margin:0 auto}
+.intro{padding:48px 0 20px}
+h1{font-size:28px;letter-spacing:-1px;font-weight:600;margin:12px 0}
+p{margin:8px 0}
+.intro p{color:#7b7b7b;font-size:15px}
+.context{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
+.tag{font-size:12px;color:#666}.tag+.tag:before{content:"·";margin-right:8px;color:#999}
+form{background:#fff;border:1px solid #dbdbdb;border-radius:10px;padding:20px}
+form:focus-within{border-color:#afafaf}
+label{font-size:12px;color:#757575}
+textarea{width:100%;display:block;border:0;outline:0;resize:vertical;min-height:95px;max-height:400px;background:transparent;color:#3b3b3b;padding:10px 0;font-size:16px;line-height:1.7}
+textarea::placeholder{color:#a4a4a4}
+.composer-bottom{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px}
+.composer-bottom>span{font-size:12px;color:#858585}
+#submit{border:1px solid #333;border-radius:6px;padding:8px 18px;background:#333;color:#fff;white-space:nowrap}
+#submit span{margin-left:15px}
+.example{border:0;background:transparent;color:#737373;font-size:12px;margin-top:13px;padding:6px 0}
+#progress{font-size:13px;color:#787878;min-height:22px;margin:14px 0}
+#error{background:#f3f3f3;border:1px solid #cccccc;border-radius:10px;padding:14px;color:#565656;font-size:14px}
+article{margin:0 0 26px;background:#fff;border:1px solid #e5e5e5;border-radius:10px;padding:24px}
+.result-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.status{font-size:12px;border-radius:5px;padding:3px 8px;background:#f0f0f0;color:#666666}
+.status.good{background:#f0f0f0;color:#656565}
+.status.bad{background:#ededed;color:#5b5b5b}
+.elapsed{font-size:12px;color:#8e8e8e}
+article h2{font-size:17px;font-weight:550;margin:14px 0;overflow-wrap:anywhere}
+article p{font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;color:#6a6a6a}
+.table-wrap{overflow-x:auto;margin:18px 0 8px}
+table{width:100%;border-collapse:collapse;font-size:13px;text-align:left}
+th{background:#f4f4f4;color:#6f6f6f;font-weight:500}
+td,th{padding:10px 13px;border-bottom:1px solid #eaeaea;white-space:pre-wrap;max-width:440px;overflow-wrap:anywhere}
+td{font-variant-numeric:tabular-nums}
+.row-count{font-size:12px!important;color:#838383!important}
+.scalar{font-size:38px;color:#656565;line-height:1.3;margin:22px 0 4px;overflow-wrap:anywhere}
+.scalar-label{font-size:12px;color:#7e7e7e}
+details{border-top:1px solid #ebebeb;margin-top:18px;padding-top:12px}
+summary{font-size:13px;color:#707070;cursor:pointer}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f5f5;padding:15px;border-radius:8px;font-size:12px;line-height:1.7;max-height:360px;overflow:auto}
+.download{font-size:12px;background:transparent;border:1px solid #dcdcdc;border-radius:6px;padding:5px 10px;color:#747474;margin-top:12px}
+.clarification{font-size:14px;color:#666666;padding-left:20px}
+.clarification li{margin:7px 0}
+[hidden]{display:none!important}
+@media(max-width:600px){.shell{padding:0 18px}
+.intro{padding-top:38px}
+h1{font-size:27px}
+.connection{max-width:160px;text-align:right}
+.composer-bottom>span{max-width:190px;font-size:11px}
+article{padding:18px}
+.brand{font-size:21px}
+form{padding:16px}
+}
