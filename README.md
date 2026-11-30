@@ -1,6 +1,6 @@
 # PneumaRX
 
-PneumaRX 是基于 Pneuma-Seeker 的临床数据查询工作流：检索相关表 → 生成 IntentSpec → 生成并只读执行 SQL → 核查结果。默认使用 BM25 top-5 检索和 hybrid reviewer，支持 MIMIC-III 及显式配置的数据集。
+PneumaRX 是基于 Pneuma-Seeker 的临床数据查询工作流：检索相关表 → 生成 IntentSpec → 生成并只读执行 SQL → 核查结果。默认使用多路 BM25 top-5 初选、限量关联补表及一次拒答前补查，并使用 hybrid reviewer，支持 MIMIC-III 及显式配置的数据集。
 
 ## 安装与运行
 
@@ -48,12 +48,16 @@ uv run python main.py run \
 
 面向用户的输出在 `presentation`；`execution_result` 保留原始执行证据。复核通过仅表示已执行的检查未发现矛盾，不保证答案普遍正确。接口见 [interfaces.md](docs/interfaces.md)。
 
+## 本轮代码更新
+
+统一 IntentSpec、SQL 规划/执行及复核使用的查询语义和输出契约：补充 ICU/药品字典检索与关联表恢复，区分空结果、NULL、缺数据和缺参数；增加连续时间差与日期精度校验，统一标量列名、字典名称及大小写元数据。完整 hybrid 复核及有限修复流程保留。
+
+可用 `--intent-strategy single|hypotheses|joint|joint_shadow` 选择意图策略，默认仍为 `single`。候选解释需要真实问题、schema 或字典证据；实验性权重/支持分数未经概率校准，不能视作准确率。
+
 ## 实验结果
 
-修复后的 24 题回归中，RX 正确回答 18/18，正确拒答 6/6；含复核消耗 449,401 token，比原版少 67.2%。Direct 同样全部答对且更便宜，尚无证据证明 IntentSpec 提高生成准确率。设计、口径和限制见 [实验摘要](docs/evaluation.md)。
+2026-11-30 的 8 道新抽样 EHRSQL 2024 MIMIC-IV demo 题中，6 道可回答题的严格原生结果正确率为 RX 4/6（66.7%）、Seeker 2/6（33.3%）；正式 LLM token 为 157,560 对 422,377，RX 少 62.7%。未人工提取答案，RX 保留完整复核，参考答案与模型运行隔离。
+
+两组全部已核验意图/计划约束通过率均为 6/8；本轮优势主要在输出契约与成本，尚不能证明显式 IntentSpec 提高意图识别。RX 有 1/6 错误拒答，Seeker 为 0/6。详细口径、历史结果及局限见 [实验摘要](docs/evaluation.md)。
 
 本分支只交付运行代码、必要配置及简要文档。测试、评测脚本、完整过程报告、数据和运行产物留在本地，由 `.gitignore` 排除。
-
-## 来源与许可
-
-基于 [Pneuma-Seeker](https://github.com/TheDataStation/pneuma-seeker) 的组件重构和优化；原版聊天后端与基线不包含在此分支。保留原项目 MIT [LICENSE](LICENSE) 与版权声明。

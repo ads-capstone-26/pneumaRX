@@ -16,6 +16,7 @@ from enum import Enum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
+from pneumarx.contracts.intent_belief import IntentBeliefState
 
 INTENT_SPEC_VERSION = "0.1"
 
@@ -46,10 +47,48 @@ class AnswerabilityStatus(str, Enum):
 class OutputSpec(BaseModel):
     """What the final answer should look like."""
 
-    answer_type: Literal["number", "string", "list", "table", "boolean"]
+    answer_type: Literal["number", "string", "date", "timestamp", "list", "table", "boolean"]
     description: str = ""
     unit: str | None = None
     rounding: int | None = Field(default=None, ge=0)
+    cardinality: Literal["exactly_one", "zero_or_one", "many"] | None = None
+    dictionary_name_style: Literal["canonical", "long"] | None = None
+
+    @model_validator(mode="after")
+    def _cardinality_matches_shape(self):
+        if self.answer_type not in {"list", "table"} and self.cardinality == "many":
+            raise ValueError("Scalar outputs cannot have many rows; use list or table")
+        return self
+
+
+class DurationSpec(BaseModel):
+    mode: Literal["elapsed", "calendar", "completed"]
+    unit: Literal["seconds", "minutes", "hours", "days", "weeks"]
+
+
+class ObservationSelection(BaseModel):
+    """What qualifies as an observation, before ordering eligible records."""
+
+    table: str
+    column: str
+    order_column: str
+    direction: Literal["first", "last"]
+    mode: Literal["known_value", "record"]
+    output_column: str
+
+
+class CapabilityAssessment(BaseModel):
+    status: Literal["available", "missing_data", "missing_parameter"]
+    required_fact: str
+    evidence: str
+    missing_concepts: list[str] = Field(default_factory=list)
+    clarification_question: str = ""
+
+    @model_validator(mode="after")
+    def _unsupported_requires_evidence(self):
+        if self.status != "available" and (not self.evidence.strip() or not self.missing_concepts):
+            raise ValueError("Missing capability/parameter needs evidence and missing concepts")
+        return self
 
 
 class Concept(BaseModel):
@@ -122,6 +161,10 @@ class IntentSpec(BaseModel):
     output_spec: OutputSpec
     concepts: list[Concept]
     temporal_constraints: dict[str, Any] = Field(default_factory=dict)
+    observation_selection: ObservationSelection | None = None
+    duration_spec: DurationSpec | None = None
+    capability_assessment: CapabilityAssessment | None = None
+    intent_belief: IntentBeliefState | None = None
 
     required_tables: list[str]
     tables: list[TableInfo] = Field(default_factory=list)
@@ -150,6 +193,8 @@ class IntentSpec(BaseModel):
             )
         if self.answerability.status != AnswerabilityStatus.ANSWERABLE:
             raise ValueError("An IntentSpec must be answerable; return Unanswerable instead.")
+        if self.capability_assessment and self.capability_assessment.status != "available":
+            raise ValueError("Unavailable capability must stop before SQL planning")
         if not self.required_tables:
             raise ValueError("required_tables must not be empty.")
 
@@ -162,6 +207,17 @@ class IntentSpec(BaseModel):
                 raise ValueError(f"Concept '{concept.term}' uses table '{concept.table}' not in required_tables.")
         if not set(self.schema_mapping) <= required:
             raise ValueError("schema_mapping references tables not in required_tables.")
+        selection = self.observation_selection
+        if selection and self.output_spec.answer_type not in {'list', 'table'}:
+            # The source column is unchanged; only the final scalar alias is canonical.
+            selection = selection.model_copy(update={'output_column': 'answer'})
+            self.observation_selection = selection
+        if self.duration_spec and (self.output_spec.answer_type != 'number' or self.output_spec.unit != self.duration_spec.unit):
+            raise ValueError('Duration output must be numeric and use the requested duration unit')
+        if selection:
+            table = next((t for t in self.tables if t.name == selection.table), None)
+            if selection.table not in required or table is None or not {selection.column, selection.order_column} <= {c.name for c in table.columns}:
+                raise ValueError("Observation selection requires verified target and order columns")
         return self
 
     def to_figure3_view(self, max_sample_rows: int = 3) -> dict[str, Any]:
@@ -214,6 +270,9 @@ class IntentSpec(BaseModel):
             ],
             "assumptions": self.assumptions,
             "query_conventions": self.query_conventions,
+            **({"duration_spec": self.duration_spec.model_dump()} if self.duration_spec else {}),
+            **({"observation_selection": self.observation_selection.model_dump()} if self.observation_selection else {}),
+            **({"capability_assessment": self.capability_assessment.model_dump()} if self.capability_assessment else {}),
         }
 
     def to_figure3_inputs(self) -> tuple[dict[str, Any], dict[str, dict[str, str]], dict[str, Any]]:

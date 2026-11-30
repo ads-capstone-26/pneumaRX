@@ -571,7 +571,7 @@
     },
     {
       "id": "quirk.microbiologyevents.date_only",
-      "rule": "Microbiology charttime is often missing: use chartdate for microbiology timing.",
+      "rule": "Apply time fallback rules only to columns present in the supplied schema. Do not assume a date-only companion column or undocumented records exist. Where microbiology charttime is nullable, it may be missing. Preserve non-NULL charttime precision when ordering recorded events; do not replace known times with chartdate or declare all same-day events tied. For a requested recorded timestamp use recorded charttime, NULLS LAST, and disclose missing times. If chartdate exists in this schema, use it for date-level questions or supported date-only records. A date-only record is an interval covering that date, not an invented midnight timestamp. If date-only records could change the earliest/latest event, disclose that uncertainty rather than assert a precise order.",
       "targets": [],
       "applies_to": [
         "microbiologyevents.charttime",

@@ -43,6 +43,8 @@ class CodeCandidates:
     matches: list[dict[str, Any]] = field(default_factory=list)
     umls_concepts: list[dict[str, str]] = field(default_factory=list)
     search_terms: list[str] = field(default_factory=list)
+    match_mode: str = "semantic"
+    lookup_status: str = "resolved"  # resolved, unresolved, unavailable, or event_scope
 
 
 class CodeLookup:
@@ -83,6 +85,10 @@ class CodeLookup:
             term = str(concept.get("term") or "").strip()
             if system is None or not term:
                 continue
+            if system.name == "icu_item":
+                from .icu_lookup import lookup_icu_items
+                results.extend(lookup_icu_items(self, dataset_name, system, concept, available_tables, question))
+                continue
             loaded = [table for table in system.event_tables if table in available_tables]
             candidates = CodeCandidates(
                 term=term,
@@ -108,6 +114,17 @@ class CodeLookup:
                 candidates.matches = self._query(
                     dataset_name, system, candidates.search_terms, umls_codes, available_tables
                 )
+                if system.name == "medication" and concept.get("match_mode") != "category":
+                    # Exact user terms must not disappear behind more frequent substring hits.
+                    column = system.event_code_columns[0]
+                    exact = self._execute(
+                        f'SELECT DISTINCT "{column}" AS code FROM {dataset_name}."{loaded[0]}" '
+                        f'WHERE LOWER(TRIM("{column}")) = ?', [term.strip().lower()])
+                    if exact:
+                        candidates.match_mode = "exact"
+                        exact_codes = {str(row['code']) for row in exact}
+                        candidates.matches = [dict(row, exact_name_match=True) for row in exact] + [
+                            row for row in candidates.matches if str(row['code']) not in exact_codes]
                 candidates.truncated = len(candidates.matches) >= self._limit(system)
                 if candidates.truncated and system.name in ("diagnosis", "procedure"):
                     candidates.family_sizes = self._family_sizes(dataset_name, system, candidates.matches)
@@ -332,7 +349,12 @@ class CodeLookup:
                 text = str(value)
                 is_pattern = isinstance(value, str) and ("%" in text or (is_code and "_" in text))
                 operator = "ILIKE" if is_pattern else "="
-                sql = (f'SELECT 1 FROM {dataset_name}."{concept.table}" '
+                value_table = concept.table
+                icu = profile.code_systems.get('icu_item')
+                if icu and concept.table in icu.event_tables and concept.column in icu.event_code_columns:
+                    # A dictionary-known code with zero events supports a valid empty query.
+                    value_table = icu.dictionary
+                sql = (f'SELECT 1 FROM {dataset_name}."{value_table}" '
                        f'WHERE CAST("{concept.column}" AS VARCHAR) {operator} ? LIMIT 1')
                 try:
                     if not self._execute(sql, [text]):
@@ -414,7 +436,7 @@ class CodeLookup:
                 )
         # Every coded concept with candidates needs a filter on its code column somewhere.
         for candidate in candidates:
-            if not candidate.matches or candidate.alternative:
+            if not candidate.available or not candidate.matches or candidate.alternative:
                 continue
             covered = any(
                 c.table == candidate.event_table and c.column in candidate.code_columns and c.filter_values
@@ -428,6 +450,35 @@ class CodeLookup:
                     f"(e.g. {examples}); a value column alone does not identify the item"
                 )
         return issues
+
+    @staticmethod
+    def exact_name_issues(concepts: list[Concept], candidates: list[CodeCandidates]) -> list[str]:
+        """Existence/substrings do not establish equivalence to an exact clinical name."""
+        issues = []
+        for candidate in candidates:
+            if candidate.match_mode != "exact" or not candidate.available:
+                continue
+            allowed = {str(m['code']).strip().casefold() for m in candidate.matches
+                       if m.get('exact_name_match')}
+            for concept in concepts:
+                if (concept.table != candidate.event_table or concept.column not in candidate.code_columns
+                        or not _same_concept(concept.term, candidate.term)):
+                    continue
+                extra = [str(v) for v in concept.filter_values if str(v).strip().casefold() not in allowed]
+                if extra:
+                    issues.append(f"Exact name '{candidate.term}' was expanded to {extra}; use only "
+                                  f"{sorted(allowed)} as literal equality values, not LIKE patterns. "
+                                  "Candidate existence does not establish name equivalence.")
+        return issues
+
+    @staticmethod
+    def unresolved_lookup_issues(candidates: list[CodeCandidates]) -> list[str]:
+        return [f"Unresolved code lookup for '{c.term}': no verified dictionary mapping was found. "
+                "Do not interpret this as zero records, false, an empty code cohort, or WHERE FALSE. "
+                "Return unresolved grounding unless another verified mapping for the same concept exists."
+                for c in candidates if c.lookup_status == 'unresolved' and not any(
+                    other.term == c.term and other.lookup_status == 'resolved' and other.available
+                    and other.matches for other in candidates)]
 
     def umls_coverage_notes(
         self, profile: MimicProfile, concepts: list[Concept], candidates: list[CodeCandidates]
@@ -587,7 +638,20 @@ def format_candidates(candidates: list[CodeCandidates], show_counts: bool = True
         lines = [
             f"## '{c.term}' ({c.code_system}{meaning}; filter {c.event_table}.{'+'.join(c.code_columns)}{note})",
             f"Searched: {', '.join(c.search_terms)}",
+            f"Match mode: {c.match_mode}. exact_name_match values require literal equality; do not broaden them.",
+            f"Lookup status: {c.lookup_status}.",
         ]
+        if c.lookup_status == 'event_scope':
+            lines.append(f"Event scope is the whole loaded {c.event_table} table. Ground to its event/key columns. "
+                         "Do not add an itemid filter or demand an enumerated list of all item codes. "
+                         "Join the dictionary only if labels are requested. State source coverage limitations.")
+            blocks.append("\n".join(lines))
+            continue
+        if c.lookup_status == 'unresolved':
+            lines.append("Dictionary mapping unresolved; this is not evidence of zero observations. "
+                         "Do not generate an empty-set count, false, or WHERE FALSE from this lookup.")
+            blocks.append("\n".join(lines))
+            continue
         if not c.available:
             lines.append(f"{c.event_table} is not loaded in this dataset: this concept cannot be answered from it.")
             blocks.append("\n".join(lines))
@@ -596,7 +660,10 @@ def format_candidates(candidates: list[CodeCandidates], show_counts: bool = True
             lines.append("UMLS concepts: " + "; ".join(f"{u['cui']} {u['name']}" for u in c.umls_concepts))
         if c.matches:
             lines.append("Codes present in this dataset (most used first):")
-            if c.truncated:
+            if c.truncated and c.match_mode != "exact" and c.code_system == 'icu_item':
+                lines.append("Candidate list is incomplete. ICU itemids are identifiers, not prefix families; "
+                             "do not use LIKE to invent an item family or assume these are all intake events.")
+            elif c.truncated and c.match_mode != "exact":
                 lines.append(
                     f"(Only the first {len(c.matches)} matching codes are listed; more exist. To cover a code "
                     "family, use LIKE patterns on the code column: '%' = any characters, '_' = exactly one, "

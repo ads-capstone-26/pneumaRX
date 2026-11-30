@@ -107,6 +107,8 @@ def main(argv=None):
     add_model_arguments(parser)
     parser.add_argument('--dataset', default='mimic_iii')
     parser.add_argument('--dataset-config', type=Path)
+    parser.add_argument('--intent-strategy', choices=['single','hypotheses','joint','joint_shadow'], default='single',
+                        help='Optional i2-inspired hypothesis/evidence update; default preserves the single-interpretation baseline.')
     add_table_retrieval_arguments(parser)
     parser.add_argument('--reviewer', choices=['sanity', 'llm', 'hybrid', 'pending'], default=None,
                         help='Live default: hybrid; offline default: pending')
@@ -133,7 +135,7 @@ def main(argv=None):
             with live_runtime(args.db, env_file=args.env_file, model=args.model, dataset_name=args.dataset, dataset_config=args.dataset_config,
                               allow_private_llm=args.allow_private_llm,
                               table_retrieval=args.table_retrieval, table_top_k=args.table_top_k,
-                              review_mode=args.reviewer or 'hybrid') as (pipeline, llm):
+                              review_mode=args.reviewer or 'hybrid', intent_strategy=args.intent_strategy) as (pipeline, llm):
                 outcome = pipeline.run(args.question, interactive=not args.non_interactive)
                 outcome.update(model=llm.config.LLM_PATH,
                                usage={'input_tokens': llm.total_input_tokens,

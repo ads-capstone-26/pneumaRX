@@ -4,6 +4,7 @@ No chat server, Postgres, embedding index or generic retriever is imported.
 The clinical interpretation and decision rules are migrated from the original Figure 2.
 """
 import re
+import json
 from dataclasses import dataclass, field
 from logging import Logger
 from time import time
@@ -57,6 +58,7 @@ class PreparationContext:
     interpretation: dict[str, Any] = field(default_factory=dict)
     search_queries: list[str] = field(default_factory=list)
     tables: list[TableInfo] = field(default_factory=list)
+    catalog: list[TableInfo] = field(default_factory=list)
     families: dict[str, list[str]] = field(default_factory=dict)
     join_hints: str = ""
     join_paths: list[JoinPath] = field(default_factory=list)
@@ -83,6 +85,7 @@ class IntentPreparer:
         table_retrieval: str = "bm25",
         table_top_k: int = 5,
         dataset_definition=None,
+        intent_strategy='single',
     ):
         self.dataset_definition = dataset_definition
         self.user_id = user_id
@@ -97,7 +100,8 @@ class IntentPreparer:
         self.table_retriever = TableCandidateRetriever(table_retrieval, table_top_k)
         self._snapshot_checked: set[str] = set()
 
-        self.prompt_factory = IntentPromptFactory()
+        self.intent_strategy = intent_strategy
+        self.prompt_factory = IntentPromptFactory(intent_strategy)
         self.umls = umls if umls is not None else UMLSClient(logger)
         self.code_lookup = CodeLookup(user_id, chat_id, logger, db_api, self.umls)
         self.last_context: PreparationContext | None = None
@@ -118,7 +122,8 @@ class IntentPreparer:
         interpretation for the same question and re-grounds with the requested adjustment.
         candidate_tables optionally restricts schema evidence and validation to a retrieved
         subset. Terminology tools still see actual database availability. None uses the
-        configured retrieval mode (BM25 top-5 by default; all for catalog comparison).
+        configured retrieval mode (multi-query BM25 seeds with bounded dependency/recovery
+        expansion by default; all for catalog comparison).
         """
         question = question.strip()
         if not question:
@@ -129,7 +134,10 @@ class IntentPreparer:
             if self.dataset_definition.dataset != dataset_name:
                 raise ValueError("Dataset configuration does not match requested dataset")
             self.dataset_definition.check_layout(self._table_layouts(dataset_name))
-            profile = make_profile(self.dataset_definition)
+            if not hasattr(self, '_case_metadata'):
+                from .case_metadata import reconcile_case_metadata
+                self._case_metadata = reconcile_case_metadata(self.dataset_definition, self.db_api.db)
+            profile = make_profile(self._case_metadata[0])
         else:
             profile = get_profile(dataset_name)
         if profile is None:
@@ -194,12 +202,18 @@ class IntentPreparer:
                     question, history, context.memory_entries
                 ),
             )
+        from pneumarx.shared.duration import requested_duration
+        duration = requested_duration(question)
+        if duration:
+            context.interpretation['duration_spec'] = duration
         context.timings["interpret"] = time() - start
 
         # S3: retrieve
         start = time()
         context.search_queries = self._search_queries(question, context.interpretation, adjustment_request)
         self._retrieve(context, candidate_tables)
+        if hasattr(self, '_case_metadata'):
+            context.retrieval['metadata_case_audit'] = self._case_metadata[1]
         context.timings["retrieve"] = time() - start
 
         # S3b: code grounding (MIMIC): codes that actually occur, from dictionaries + UMLS
@@ -211,32 +225,67 @@ class IntentPreparer:
             )
         context.timings["codes"] = time() - start
 
+        # Verified terminology may discover a source outside the initial BM25 set.
+        # Include its schema and declared join parents before asking for grounding.
+        if self.dataset_definition is not None and candidate_tables is None:
+            names = {t.name for t in context.tables}
+            discovered = {c.event_table for c in context.code_candidates if c.available and c.matches}
+            names.update(discovered)
+            for c in context.code_candidates:
+                if c.available and c.matches:
+                    dictionary = profile.code_systems[c.code_system].dictionary
+                    if dictionary:
+                        names.add(dictionary)
+            for relation in self.dataset_definition.relationships:
+                if relation.table in discovered:
+                    names.add(relation.parent_table)
+            self._set_candidates(context, names)
+            context.retrieval['terminology_tables'] = sorted(discovered)
+            context.retrieval['candidate_tables'] = [t.name for t in context.tables]
+
         # S4: ground
         start = time()
-        messages = [
-            LLMMessage(role=Role.SYSTEM.value, content=self.prompt_factory.get_grounding_sys_prompt()),
-            LLMMessage(
-                role=Role.USER.value,
-                content=self.prompt_factory.get_grounding_user_prompt(
-                    question,
-                    context.interpretation,
-                    context.tables,
-                    context.families,
-                    context.join_hints,
-                    context.memory_entries,
-                    adjustment_request,
-                    domain_notes=self._domain_notes(context),
-                    code_candidates=format_candidates(context.code_candidates, show_counts=not profile.private)
-                    if profile else "",
-                ),
-            ),
-        ]
-        context.grounding, messages = self._converse_json(messages)
+        context.grounding, messages = self._ground(context, adjustment_request)
         context.timings["ground"] = time() - start
+
+        # Experimental whole-reading selection; all normal validation follows.
+        if self.intent_strategy in {'joint', 'joint_shadow'}:
+            from .joint_intent import PROPOSAL_PROMPT, select
+            from .code_lookup import format_candidates
+            from copy import copy
+            sources = {
+                'question': question,
+                'schema': self.prompt_factory._format_tables(
+                    [t.model_copy(update={'sample_rows': []}) for t in context.tables], context.families),
+                'dictionary': format_candidates(context.code_candidates, show_counts=not context.profile.private),
+            }
+            try:
+                proposal = self._chat_json(PROPOSAL_PROMPT, json.dumps({
+                    'evidence_sources': sources, 'baseline_interpretation': context.interpretation,
+                    'baseline_grounding': context.grounding}, ensure_ascii=False))
+                def candidate_issues(i, g):
+                    candidate_context = copy(context)
+                    candidate_context.interpretation = i
+                    candidate_context.grounding = g
+                    if duration and i.get('duration_spec') != duration:
+                        return ['Candidate changed an explicit requested duration contract']
+                    return self._validation_issues(candidate_context)
+                selected_i, selected_g, audit = select(question, context.interpretation,
+                    context.grounding, context.tables, context.code_candidates,
+                    proposal, sources, candidate_issues)
+                audit['mode'] = self.intent_strategy
+                context.retrieval['joint_intent'] = audit
+                if self.intent_strategy == 'joint':
+                    context.interpretation, context.grounding = selected_i, selected_g
+            except (ValueError, TypeError, KeyError) as exc:
+                context.retrieval['joint_intent_error'] = type(exc).__name__ + ': ' + str(exc)
 
         # S5: validate; on failure, one repair round back to S4
         start = time()
         issues = self._validation_issues(context)
+        if candidate_tables is None and self._recover_retrieval(context, issues):
+            context.grounding, messages = self._ground(context, adjustment_request)
+            issues = self._validation_issues(context)
         if issues:
             context.repair_issues = issues
             self.__log(f"Repairing grounding: {issues}")
@@ -251,6 +300,23 @@ class IntentPreparer:
                 profile, concepts, context.code_candidates
             )
         context.timings["validate"] = time() - start
+
+        # A persistent exact-name expansion is not an admissible SQL specification.
+        exact_issues = self.code_lookup.exact_name_issues(
+            validate_grounding(context.grounding, context.tables)[0], context.code_candidates)
+        exact_issues += self.code_lookup.unresolved_lookup_issues(context.code_candidates)
+        if exact_issues:
+            context.grounding = {**context.grounding, "answerable": False,
+                                 "unanswerable_reason": "Unresolved concept mapping: " + "; ".join(exact_issues)}
+
+        exact_constraints = [
+            {"term": c.term, "table": c.event_table, "columns": list(c.code_columns),
+             "match_mode": "exact", "allowed_values": [m['code'] for m in c.matches if m.get('exact_name_match')],
+             "rule": "Use exactly these verified stored codes/values with equality; do not add variants or use LIKE."}
+            for c in context.code_candidates if c.match_mode == 'exact' and c.available]
+        if exact_constraints:
+            context.grounding['assumptions'] = {
+                **(context.grounding.get('assumptions') or {}), 'concept_match_constraints': exact_constraints}
 
         # S6: decide
         self.last_context = context
@@ -270,6 +336,21 @@ class IntentPreparer:
             result = drop_key_only_tables(result, profile.key_only_tables)
             # Figure 3 follows the Figure 1 conventions that apply to the tables it will query
             result = result.model_copy(update={"query_conventions": profile.conventions_for(result.required_tables)})
+        if self.intent_strategy == 'hypotheses':
+            from .intent_intelligence import build_belief
+            try:
+                belief = build_belief(context, history)
+                context.retrieval['intent_belief'] = belief.model_dump(mode='json')
+                if isinstance(result, IntentSpec):
+                    result = result.model_copy(update={'intent_belief': belief})
+            except (ValueError, TypeError, KeyError) as exc:
+                # Invalid optional audit data never becomes a permission to execute
+                # or to reject: the existing grounding/capability gates still apply.
+                context.retrieval['intent_belief_error'] = type(exc).__name__ + ': ' + str(exc)
+        if result.status == "unanswerable" and len(context.tables) < len(context.catalog):
+            result = result.model_copy(update={"reason":
+                "Insufficient retrieved evidence (bounded schema search; not proof that the database lacks the data). "
+                + result.reason})
         self.__log(f"Result: {result.status} (timings: { {k: round(v, 1) for k, v in context.timings.items()} })")
         return result
 
@@ -302,34 +383,98 @@ class IntentPreparer:
     # --- MIMIC helpers ---------------------------------------------------
 
     def _retrieve(self, context: PreparationContext, candidate_tables: list[str] | None = None) -> None:
-        # Read only table/column metadata, never SELECT patient sample rows.
-        context.tables = [_with_docs(t, context.profile)
-                          for t in self.db_api.catalog(context.dataset_name)]
+        # Read metadata only, never patient samples; keep the full catalog local for recovery.
+        context.catalog = [_with_docs(t, context.profile)
+                           for t in self.db_api.catalog(context.dataset_name)]
+        metadata = ({} if getattr(context.profile, "definition", None) is not None
+                    or context.dataset_name != "mimic_iii" else None)
         if candidate_tables is None:
-            candidate_tables, ranking = self.table_retriever.select(context.question, context.tables,
-                profile={} if getattr(context.profile, "definition", None) is not None or context.dataset_name != "mimic_iii" else None)
+            candidate_tables, ranking = self.table_retriever.select(
+                context.question, context.catalog, profile=metadata, queries=context.search_queries)
             method = self.table_retriever.method
+            dependencies = (self.table_retriever.dependencies(
+                candidate_tables, context.catalog, profile=metadata, limit=self.table_retriever.top_k)
+                if method == 'bm25' else [])
+            candidate_tables += dependencies
         else:
-            ranking, method = [], 'explicit'
-        context.retrieval = {'method': method, 'query': context.question,
-                             'catalog_count': len(context.tables),
-                             'top_k': self.table_retriever.top_k if method == 'bm25' else None,
-                             'candidate_tables': list(candidate_tables), 'ranking': ranking,
-                             'fallback_to_full_catalog': False}
-        if candidate_tables is not None:
             if not candidate_tables or any(not isinstance(name, str) for name in candidate_tables):
                 raise ValueError("Candidate tables must be a nonempty list of table names")
-            wanted = set(candidate_tables)
-            unknown = wanted - {table.name for table in context.tables}
-            if unknown:
-                raise ValueError(f"Unknown candidate tables: {sorted(unknown)}")
-            # Preserve catalog ordering, so the intervention changes membership only.
-            context.tables = [table for table in context.tables if table.name in wanted]
+            ranking, method, dependencies = [], 'explicit', []
+        unknown = set(candidate_tables) - {table.name for table in context.catalog}
+        if unknown:
+            raise ValueError(f"Unknown candidate tables: {sorted(unknown)}")
+        context.retrieval = {'method': method, 'query': context.question,
+                             'search_queries': list(context.search_queries),
+                             'catalog_count': len(context.catalog),
+                             'top_k': self.table_retriever.top_k if method == 'bm25' else None,
+                             'initial_candidate_tables': list(candidate_tables),
+                             'candidate_tables': list(candidate_tables), 'ranking': ranking,
+                             'dependency_tables': dependencies,
+                             'recovery': {'attempted': False},
+                             'fallback_to_full_catalog': False}
+        self._set_candidates(context, candidate_tables)
+
+    def _set_candidates(self, context, names):
+        wanted = set(names)
+        context.tables = [table for table in context.catalog if table.name in wanted]
         columns = {t.name: {c.name for c in t.columns} for t in context.tables}
         context.join_paths = context.profile.key_join_paths(columns, list(columns))
         context.join_hints = "\n".join(
             f"- {p.left_table}.{p.left_column} = {p.right_table}.{p.right_column}"
             for p in context.join_paths)
+
+    def _ground(self, context, adjustment_request=None):
+        return self._converse_json([
+            LLMMessage(role=Role.SYSTEM.value, content=self.prompt_factory.get_grounding_sys_prompt()),
+            LLMMessage(role=Role.USER.value, content=self.prompt_factory.get_grounding_user_prompt(
+                context.question, context.interpretation, context.tables, context.families,
+                context.join_hints, context.memory_entries, adjustment_request,
+                domain_notes=self._domain_notes(context),
+                code_candidates=format_candidates(context.code_candidates, show_counts=not context.profile.private))),
+        ])
+
+    def _recover_retrieval(self, context, issues):
+        """One metadata-only catalog review before refusing an incompletely searched schema.
+
+        Explicit candidate interventions and all-table controls never expand. The retry
+        retains current evidence, adding at most top_k schemas; labels/gold are never inputs.
+        """
+        if (context.retrieval['method'] != 'bm25' or len(context.tables) == len(context.catalog)
+                or context.retrieval['recovery']['attempted']):
+            return False
+        schema_issues = repairable_issues(context.grounding, context.tables)
+        if context.grounding.get('answerable') is not False and not schema_issues and context.tables:
+            return False
+        existing = [t.name for t in context.tables]
+        budget = self.table_retriever.top_k
+        directory = [{'name': t.name, 'description': t.description,
+                      'columns': [c.name for c in t.columns]} for t in context.catalog]
+        response = self._chat_json(
+            'Select missing schema evidence, not an answer. Return JSON with "tables": a list of '
+            f'at most {budget} exact table names from the directory, and "reason": a short explanation. '
+            'Review the complete directory for the original request, including admission/ICU time scope '
+            'and code dictionaries when needed. Select only useful tables absent from current candidates. '
+            'A missing candidate is not a missing database table. Do not invent fields or replace '
+            'unavailable measurements with proxies. Return an empty list if no additional table helps.',
+            json.dumps({'question': context.question, 'interpretation': context.interpretation,
+                        'current_candidates': existing, 'missing_concepts': context.grounding.get('missing_concepts', []),
+                        'grounding_reason': context.grounding.get('unanswerable_reason', ''),
+                        'validation_issues': issues, 'catalog': directory}, ensure_ascii=False))
+        names = response.get('tables', [])
+        names = names if isinstance(names, list) else []
+        available = {t.name for t in context.catalog}
+        additions = list(dict.fromkeys(n for n in names if isinstance(n, str)
+                                      and n in available and n not in existing))[:budget]
+        context.retrieval['recovery'] = {
+            'attempted': True, 'budget': budget, 'added_tables': additions,
+            'reason': str(response.get('reason', '')), 'before_grounding': context.grounding,
+            'invalid_tables': [n for n in names if not isinstance(n, str) or n not in available]}
+        if not additions:
+            return False
+        self._set_candidates(context, existing + additions)
+        context.retrieval['candidate_tables'] = [t.name for t in context.tables]
+        context.retrieval['fallback_to_full_catalog'] = len(context.tables) == len(context.catalog)
+        return True
 
     def _domain_notes(self, context: PreparationContext) -> str:
         if context.profile is None:
@@ -386,7 +531,9 @@ class IntentPreparer:
     # S5 helpers
     # ------------------------------------------------------------------
     def _validation_issues(self, context: PreparationContext) -> list[str]:
-        issues = repairable_issues(context.grounding, context.tables)
+        from pneumarx_intent_understanding.semantics import semantic_issues
+        issues = semantic_issues(context.interpretation, context.grounding, context.tables)
+        issues += repairable_issues(context.grounding, context.tables)
         issues = issues or unsupported_refusal(context.grounding, context.tables)
         issues = issues or refusal_title_issues(context.grounding, context.code_candidates)
         if context.profile is not None and not issues:
@@ -397,6 +544,8 @@ class IntentPreparer:
         concepts, _, _, _ = validate_grounding(context.grounding, context.tables)
         return self.code_lookup.verify_filter_values(context.dataset_name, context.profile, concepts) + \
             self.code_lookup.check_against_candidates(context.profile, concepts, context.code_candidates) + \
+            self.code_lookup.exact_name_issues(concepts, context.code_candidates) + \
+            self.code_lookup.unresolved_lookup_issues(context.code_candidates) + \
             self.code_lookup.pattern_qualifier_issues(
                 context.dataset_name, context.profile, context.question, concepts)
 
@@ -464,6 +613,7 @@ def main(argv=None):
     add_model_arguments(parser)
     parser.add_argument('--dataset', default='mimic_iii')
     parser.add_argument('--dataset-config', type=Path)
+    parser.add_argument('--intent-strategy', choices=['single','hypotheses','joint','joint_shadow'], default='single')
     add_table_retrieval_arguments(parser)
     parser.add_argument('--question', required=True)
     parser.add_argument('--output', type=Path, required=True)
@@ -472,7 +622,8 @@ def main(argv=None):
     try:
         with preparation_session(args.db, env_file=args.env_file, model=args.model, dataset_name=args.dataset, dataset_config=args.dataset_config,
                                  allow_private_llm=args.allow_private_llm,
-                              table_retrieval=args.table_retrieval, table_top_k=args.table_top_k) as (preparer, llm):
+                              table_retrieval=args.table_retrieval, table_top_k=args.table_top_k,
+                              intent_strategy=args.intent_strategy) as (preparer, llm):
             result = preparer.prepare(args.question, args.dataset, use_memory=False,
                                       interactive=not args.non_interactive)
             return finish('intent-understanding', args.output, result.model_dump(mode='json'))

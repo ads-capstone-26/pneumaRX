@@ -17,6 +17,7 @@ Categories:
     quirk        documented MIMIC-III conventions and coverage gaps
 """
 from dataclasses import dataclass
+from pneumarx.shared.query_semantics import MICROBIOLOGY_TIME_RULE
 
 Schema = dict[str, list[str]]  # table -> column names (lower case)
 
@@ -488,7 +489,7 @@ def quirk_checks(schema: Schema) -> list[Check]:
             ("microbiologyevents",),
             "SELECT COUNT(*) FILTER (WHERE charttime IS NULL) AS flagged, COUNT(*) AS total FROM microbiologyevents",
             expect_zero=False,
-            convention="Microbiology charttime is often missing: use chartdate for microbiology timing.",
+            convention=MICROBIOLOGY_TIME_RULE,
             applies_to=("microbiologyevents.charttime", "microbiologyevents.chartdate")))
         checks.append(Check(
             "quirk.microbiologyevents.no_organism", "quirk",

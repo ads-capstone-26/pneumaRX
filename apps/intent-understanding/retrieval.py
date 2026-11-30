@@ -81,7 +81,7 @@ class TableCandidateRetriever:
         self._documents = None
         self._ranker = None
 
-    def select(self, question, tables, *, profile=None):
+    def select(self, question, tables, *, profile=None, queries=None):
         if not tables:
             raise ValueError('No tables available for retrieval')
         if self.method == 'all':
@@ -91,5 +91,38 @@ class TableCandidateRetriever:
         if documents != self._documents:
             self._ranker = BM25(documents)
             self._documents = documents
-        ranked = self._ranker.rank(question)[:self.top_k]
+        queries = list(dict.fromkeys([question] + [q.strip() for q in (queries or [])
+                                                   if isinstance(q, str) and q.strip()]))[:9]
+        rankings = [self._ranker.rank(query) for query in queries]
+        if len(queries) == 1:
+            ranked = rankings[0]
+        else:
+            # Each distinct information need gets a vote; zero-overlap tables get none.
+            scores = Counter()
+            for ranking in rankings:
+                for rank, row in enumerate(ranking, 1):
+                    if row['score'] > 0:
+                        scores[row['table']] += 1 / (60 + rank)
+            ranked = [{'table': name, 'score': score} for name, score in
+                      sorted(scores.items(), key=lambda item: (-item[1], item[0]))]
+        ranked = [row for row in ranked if row['score'] > 0][:self.top_k]
         return [row['table'] for row in ranked], ranked
+
+    def dependencies(self, selected, tables, *, profile=None, limit=None):
+        """One-hop documented foreign-key parents only; never infer joins from row_id."""
+        metadata = (self.profile if profile is None else profile).get('tables', {})
+        actual = {t.name: {c.name for c in t.columns} for t in tables}
+        additions = []
+        for name in selected:
+            for column, info in metadata.get(name, {}).get('columns', {}).items():
+                if column not in actual.get(name, {}):
+                    continue
+                refs = info.get('references', [])
+                for ref in ([refs] if isinstance(refs, str) else refs):
+                    match = re.fullmatch(r'(\w+)\.(\w+)', ref)
+                    if not match:
+                        continue
+                    parent, key = match.groups()
+                    if key in actual.get(parent, {}) and parent not in selected and parent not in additions:
+                        additions.append(parent)
+        return additions[:limit] if limit is not None else additions

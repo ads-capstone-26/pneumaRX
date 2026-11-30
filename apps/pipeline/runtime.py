@@ -8,10 +8,12 @@ from pneumarx_pipeline.main import Pipeline
 
 @contextmanager
 def live_runtime(db_path, *, env_file=None, model=None, allow_private_llm=False, reviewer=None,
-                 table_retrieval="bm25", table_top_k=5, review_mode="hybrid", dataset_name="mimic_iii", dataset_config=None):
+                 table_retrieval="bm25", table_top_k=5, review_mode="hybrid", dataset_name="mimic_iii", dataset_config=None,
+                 intent_strategy='single'):
     with preparation_session(db_path, env_file=env_file, model=model,
                              allow_private_llm=allow_private_llm,
-                             table_retrieval=table_retrieval, table_top_k=table_top_k, dataset_name=dataset_name, dataset_config=dataset_config) as (preparer, llm):
+                             table_retrieval=table_retrieval, table_top_k=table_top_k, dataset_name=dataset_name, dataset_config=dataset_config,
+                             intent_strategy=intent_strategy) as (preparer, llm):
         planner = make_planner(llm)
         if reviewer is None and review_mode != 'pending':
             from pneumarx_result_validation.workflow import LightweightReviewer

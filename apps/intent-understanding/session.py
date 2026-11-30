@@ -10,7 +10,8 @@ from pneumarx.shared.llm import LanguageModelAPI, configured_llm
 
 @contextmanager
 def preparation_session(db_path, *, env_file=None, model=None, allow_private_llm=False,
-                        table_retrieval="bm25", table_top_k=5, dataset_name="mimic_iii", dataset_config=None):
+                        table_retrieval="bm25", table_top_k=5, dataset_name="mimic_iii", dataset_config=None,
+                        intent_strategy='single'):
     if not allow_private_llm:
         raise PermissionError('Live model runs require --allow-private-llm for your approved endpoint.')
     from pneumarx_intent_understanding.main import IntentPreparer
@@ -26,7 +27,8 @@ def preparation_session(db_path, *, env_file=None, model=None, allow_private_llm
         preparer = IntentPreparer('local', 'pipeline', config, logging.getLogger('pneumarx'),
                                   DBAPI(db, Path(db_path).resolve()), LanguageModelAPI(llm),
                                   allow_private_llm=True, sample_size=0,
-                                  table_retrieval=table_retrieval, table_top_k=table_top_k, dataset_definition=definition)
+                                  table_retrieval=table_retrieval, table_top_k=table_top_k, dataset_definition=definition,
+                                  intent_strategy=intent_strategy)
         yield preparer, llm
     finally:
         if preparer is not None:

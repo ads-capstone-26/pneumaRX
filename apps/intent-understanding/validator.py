@@ -3,6 +3,7 @@ Deterministic (non-LLM) steps of Figure 2: turning retrieved documents into
 schema evidence, detecting partitioned tables, removing hallucinated names
 from the grounding output, and deciding which result type to return.
 """
+from pneumarx_intent_understanding.semantics import resolved_output, canonical_dictionary_outputs, canonical_source_formats
 import math
 import re
 from typing import Any
@@ -20,6 +21,9 @@ from pneumarx.contracts.intent import (
     IntentType,
     JoinPath,
     OutputSpec,
+    ObservationSelection,
+    DurationSpec,
+    CapabilityAssessment,
     TableInfo,
     Unanswerable,
 )
@@ -189,6 +193,19 @@ def decide(
     value_issues: list[str] | None = None,
 ) -> Figure2Result:
     """Chooses IntentSpec, ClarificationNeeded, or Unanswerable."""
+    output = resolved_output(interpretation, grounding)
+    grounding = canonical_dictionary_outputs(grounding, tables, output)
+    grounding = canonical_source_formats(grounding, tables)
+    capability = CapabilityAssessment.model_validate(grounding['capability_assessment']) if grounding.get('capability_assessment') else None
+    if capability and capability.status == 'missing_data':
+        return Unanswerable(question=question, dataset_name=dataset_name,
+                            reason=capability.evidence, missing_concepts=capability.missing_concepts,
+                            searched_tables=[t.name for t in tables])
+    if capability and capability.status == 'missing_parameter':
+        return ClarificationNeeded(question=question, dataset_name=dataset_name,
+                                   ambiguity_markers=capability.missing_concepts,
+                                   clarification_questions=[capability.clarification_question or capability.evidence],
+                                   candidate_tables=[t.name for t in tables])
     concepts, required_tables, schema_mapping, issues = validate_grounding(grounding, tables)
     issues = issues + list(value_issues or [])
     candidate_names = [table.name for table in tables]
@@ -252,14 +269,10 @@ def decide(
         intent_type=_coerce_enum(IntentType, interpretation.get("intent_type"), IntentType.OTHER),
         target_entity=str(interpretation.get("target_entity") or ""),
         aggregation_level=str(interpretation.get("aggregation_level") or ""),
-        output_spec=OutputSpec(
-            answer_type=output_spec.get("answer_type")
-            if output_spec.get("answer_type") in ("number", "string", "list", "table", "boolean")
-            else "string",
-            description=str(output_spec.get("description") or ""),
-            unit=output_spec.get("unit"),
-            rounding=output_spec.get("rounding") if isinstance(output_spec.get("rounding"), int) else None,
-        ),
+        output_spec=output,
+        observation_selection=ObservationSelection.model_validate(grounding['observation_selection']) if grounding.get('observation_selection') else None,
+        duration_spec=DurationSpec.model_validate(interpretation['duration_spec']) if interpretation.get('duration_spec') else None,
+        capability_assessment=capability,
         concepts=concepts,
         temporal_constraints=interpretation.get("temporal_constraints") or {},
         required_tables=required_tables,

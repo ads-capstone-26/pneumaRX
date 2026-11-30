@@ -1,6 +1,7 @@
 """Lightweight Figure 4 / paper Figure 5 review. No repair or database tools."""
 import json
 from typing import Literal
+from pneumarx.shared.output_contract import ANSWER_TYPES
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -63,7 +64,7 @@ def local_checks(request):
     rows = request.execution_result.rows
     names = [c['name'] for c in request.execution_result.result_schema]
     answer_type = request.intent_spec.get('output_spec', {}).get('answer_type')
-    if answer_type not in {'number', 'string', 'boolean', 'list', 'table'}:
+    if answer_type not in ANSWER_TYPES:
         checks.append({'code': 'output_contract', 'status': 'unknown',
                        'evidence': {'answer_type': answer_type}, 'reason': 'Expected output type is unspecified or unsupported.'})
     if answer_type == 'list':
