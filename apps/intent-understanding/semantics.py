@@ -8,6 +8,9 @@ from pneumarx.shared.output_contract import output_cardinality
 def resolved_output(interpretation, grounding):
     raw = dict(interpretation.get('output_spec') or {'answer_type': 'string'})
     raw.update(grounding.get('output_spec') or {})
+    contract = interpretation.get('request_contract') or {}
+    if contract.get('grouped_values_only') or contract.get('dose_values'):
+        raw.update(answer_type='list', cardinality='many')
     output = OutputSpec.model_validate(raw)
     if output.cardinality is None:
         cardinality = ('zero_or_one' if interpretation.get('intent_type') == 'lookup'

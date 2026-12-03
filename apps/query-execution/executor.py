@@ -13,6 +13,7 @@ from pathlib import Path
 import duckdb
 
 from pneumarx.shared.paths import PROJECT_ROOT
+from pneumarx.shared.sql_parameters import ParameterBindingError, validate_parameters
 SPEC_PATH = PROJECT_ROOT / 'examples/intent_spec.json'
 REFERENCE_HASH = '7d90834a7f98af2924feac1930a1422371e9ba9056ba4863ce4779708933e9be'
 
@@ -47,11 +48,6 @@ class InformationRequired(ValueError):
 
 
 class UnsupportedIntent(ValueError):
-    pass
-
-
-class ParameterBindingError(ValueError):
-    """Structured parameter mismatch, independent of DuckDB error wording."""
     pass
 
 
@@ -176,7 +172,7 @@ def json_value(value):
     return value
 
 
-def execute_plan(db, plan, repair=None, max_repairs=1, *, answer_type='number', preview_limit=100, cardinality=None, observation_selection=None, duration_spec=None):
+def execute_plan(db, plan, repair=None, max_repairs=1, *, answer_type='number', preview_limit=100, cardinality=None, observation_selection=None, duration_spec=None, request_contract=None, tables=None, join_paths=None):
     if max_repairs < 0:
         raise ValueError('max_repairs must be non-negative')
     plan = deepcopy(plan)
@@ -185,14 +181,19 @@ def execute_plan(db, plan, repair=None, max_repairs=1, *, answer_type='number', 
         try:
             if not isinstance(plan, dict):
                 raise ValueError('Expected a QueryPlan object')
-            if plan.get('dialect') != 'duckdb' or not isinstance(plan.get('parameters'), list):
-                raise ValueError('Expected DuckDB plan with parameter list')
+            if plan.get('dialect') != 'duckdb':
+                raise ValueError('Expected DuckDB plan')
+            validate_parameters(plan.get('parameters'))
             statements = db.extract_statements(plan['sql'])
             if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
                 raise ValueError('Plan must contain one SELECT statement')
             expected_parameters = len(statements[0].named_parameters)
             if len(plan['parameters']) != expected_parameters:
                 raise ParameterBindingError(f'Expected {expected_parameters} parameters; received {len(plan["parameters"])}')
+            from pneumarx.shared.request_semantics import contract_sql_issues
+            contract_issues = contract_sql_issues(plan['sql'], request_contract, tables, db, join_paths, plan['parameters'])
+            if contract_issues:
+                raise OutputContractError('; '.join(contract_issues))
             from pneumarx.shared.duration import duration_sql_issues
             duration_issues = duration_sql_issues(plan['sql'], duration_spec, plan['parameters'], db)
             if duration_issues:
@@ -221,7 +222,7 @@ def execute_plan(db, plan, repair=None, max_repairs=1, *, answer_type='number', 
                 if answer_type == 'number' and value is not None:
                     value = float(value)
             elif answer_type == 'list' and len(schema) != 1:
-                raise ValueError('List output requires one column')
+                raise OutputContractError('List output requires one column; grouping keys and units are not extra answer columns unless explicitly requested')
             records = [dict(zip(names, [json_value(v) for v in row])) for row in rows]
             selection_issues = selection_result_issues(observation_selection, names, records)
             if selection_issues:
@@ -252,7 +253,7 @@ def execute_plan(db, plan, repair=None, max_repairs=1, *, answer_type='number', 
                             'requested_action': 'Return an updated Figure 2 IntentSpec'}
                 except Exception as repair_exc:
                     return {'status': 'execution_failure', 'reason': 'Repair failed: ' + type(repair_exc).__name__, 'attempts': attempts}
-            return {'status': 'execution_failure', 'reason': str(exc), 'attempts': attempts}
+            return {'status': 'execution_failure', 'reason': str(exc), 'query_plan': plan, 'attempts': attempts}
 
 
 def run_figure3(spec, db, planner=reference_planner, repair=None):
@@ -274,7 +275,8 @@ def run_figure3(spec, db, planner=reference_planner, repair=None):
         return {'status': 'planning_failure', 'reason': type(exc).__name__}
     outcome = execute_plan(db, plan, repair, answer_type=spec['output_spec']['answer_type'],
                            cardinality=spec['output_spec'].get('cardinality'),
-                           observation_selection=spec.get('observation_selection'), duration_spec=spec.get('duration_spec'))
+                           observation_selection=spec.get('observation_selection'), duration_spec=spec.get('duration_spec'),
+                           request_contract=spec.get('request_contract'), tables=spec.get('tables'), join_paths=spec.get('join_paths'))
     if outcome['status'] == 'success':
         outcome['execution_result']['unit'] = spec['output_spec'].get('unit')
         outcome['assumptions'] = deepcopy(spec['assumptions'])

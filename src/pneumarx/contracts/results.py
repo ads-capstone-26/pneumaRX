@@ -1,6 +1,7 @@
 """Versioned JSON boundaries for planning, execution and independent review."""
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pneumarx.shared.sql_parameters import validate_parameters
 
 CONTRACT_VERSION = '0.1'
 
@@ -11,6 +12,11 @@ class QueryPlan(BaseModel):
     steps: list[str] = Field(default_factory=list)
     sql: str = Field(min_length=1)
     parameters: list[Any]
+
+    @field_validator('parameters', mode='before')
+    @classmethod
+    def flat_bind_values(cls, value):
+        return validate_parameters(value)
 
 
 class ExecutionResult(BaseModel):

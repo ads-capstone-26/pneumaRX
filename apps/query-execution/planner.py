@@ -37,7 +37,10 @@ Apply observation_selection eligibility BEFORE its first/last ordering and retai
 output_column alias on the FINAL result. For a duration, keep the selected timestamp internally and alias the computed scalar as answer; do not return the intermediate timestamp. A secondary field cannot make an ineligible target observation eligible.
 Use native DuckDB DATE/TIMESTAMP types for temporal answers. List requires one column
 and any number of rows; table supports multiple columns and rows, including grouped results. Use unique column aliases and supplied physical table paths.
-Use ? parameters for filter values. Distinguish cohort filters from numerator filters,
+Use ? parameters for filter values. parameters must contain only JSON scalar values in
+placeholder order (string, finite number, boolean or null), never {name,type,value} objects
+or nested arrays. Encode DATE/TIMESTAMP values as strings and cast placeholders in SQL.
+Distinguish cohort filters from numerator filters,
 respect entity-level deduplication, and return NULL for a zero denominator.
 Follow query_conventions, including COUNT(DISTINCT entity_key) when rows may repeat.
 Apply conditional conventions only when their condition is explicitly met by the intent.
@@ -48,7 +51,8 @@ When repairing SQL preserve the original intent. Fix SQL authoring errors intern
 Do not turn missing data into an information-adjustment request; use the capability outcomes above.
 Empty results alone are not evidence of missing information. Do not generate Python.'''
         system += '\n\n' + QUERY_SEMANTICS
-        payload = {'intent_spec': spec}
+        payload = {'intent_spec': spec, 'allowed_physical_paths': [t['path'] for t in spec.get('tables', [])]}
+        system += '\nCopy the supplied physical table paths exactly; never insert spaces or invisible characters into identifiers. Enforce request_contract independently of contradictory free-text assumptions. For a default ranking, explain the adopted tie policy.'
         if previous_plan is not None:
             payload.update(previous_plan=previous_plan, sql_error=sql_error)
         raw = ''.join(llm.chat([
@@ -67,8 +71,8 @@ Empty results alone are not evidence of missing information. Do not generate Pyt
             raise ValueError('Invalid planner status')
         if not isinstance(plan.get('steps'), list) or not all(isinstance(s, str) for s in plan['steps']):
             raise ValueError('Expected plan steps')
-        if not isinstance(plan.get('parameters'), list) or any(isinstance(p, (list, dict)) for p in plan['parameters']):
-            raise ValueError('Expected flat parameters')
+        # Execution owns parameter validation so malformed values can enter its
+        # existing bounded repair path rather than failing before that boundary.
         plan['planner'] = 'pneuma_llm'
         return plan
     return planner

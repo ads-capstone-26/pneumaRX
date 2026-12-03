@@ -13,11 +13,18 @@ class ConfiguredProfile(MimicProfile):
     definition: DatasetDefinition | None = None
 
     def key_join_paths(self, columns_by_table, tables):
-        return [JoinPath(left_table=r.table, left_column=r.column,
+        paths = [JoinPath(left_table=r.table, left_column=r.column,
                          right_table=r.parent_table, right_column=r.parent_column, score=1.0)
                 for r in self.definition.relationships
                 if r.table in tables and r.parent_table in tables
                 and r.column in columns_by_table[r.table] and r.parent_column in columns_by_table[r.parent_table]]
+        for r in self.definition.conditional_relationships:
+            if r.table in tables and r.parent_table in tables:
+                paths.append(JoinPath(left_table=r.table, left_column=r.column,
+                    right_table=r.parent_table, right_column=r.parent_column, score=1.0,
+                    discriminator_column=r.discriminator_column, discriminator_value=r.discriminator_value,
+                    condition=f"{r.table}.{r.discriminator_column} = {r.discriminator_value!r}", provenance=r.provenance))
+        return paths
 
     def unavailable_notes(self, available_tables):
         lines = [super().unavailable_notes(available_tables)]

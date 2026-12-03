@@ -45,6 +45,12 @@ class Relation(StrictModel):
     parent_column: str
 
 
+class ConditionalRelation(Relation):
+    discriminator_column: str
+    discriminator_value: str
+    provenance: str = Field(min_length=1)
+
+
 class Convention(StrictModel):
     id: str
     rule: str
@@ -75,6 +81,7 @@ class DatasetDefinition(StrictModel):
     reference_time: str | None = None
     tables: dict[str, TableDefinition]
     relationships: list[Relation] = Field(default_factory=list)
+    conditional_relationships: list[ConditionalRelation] = Field(default_factory=list)
     conventions: list[Convention] = Field(default_factory=list)
     capabilities: dict[str, Capability] = Field(default_factory=dict)
     terminology: dict[str, Terminology] = Field(default_factory=dict)
@@ -97,6 +104,10 @@ class DatasetDefinition(StrictModel):
                 ref(table, column)
         for link in self.relationships:
             ref(link.table, link.column)
+            ref(link.parent_table, link.parent_column)
+        for link in self.conditional_relationships:
+            ref(link.table, link.column)
+            ref(link.table, link.discriminator_column)
             ref(link.parent_table, link.parent_column)
         for item in self.conventions + list(self.capabilities.values()):
             for table in item.tables:

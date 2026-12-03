@@ -136,7 +136,9 @@ class IntentPreparer:
             self.dataset_definition.check_layout(self._table_layouts(dataset_name))
             if not hasattr(self, '_case_metadata'):
                 from .case_metadata import reconcile_case_metadata
-                self._case_metadata = reconcile_case_metadata(self.dataset_definition, self.db_api.db)
+                from .event_links import reconcile_event_links
+                linked, self._event_link_audit = reconcile_event_links(self.dataset_definition, self.db_api.db)
+                self._case_metadata = reconcile_case_metadata(linked, self.db_api.db)
             profile = make_profile(self._case_metadata[0])
         else:
             profile = get_profile(dataset_name)
@@ -188,6 +190,9 @@ class IntentPreparer:
                 self.__log(f"Memory retrieval failed, continuing without it: {exc}")
         context.timings["memory"] = time() - start
 
+        # Question-derived contracts are shared, not model-generated confidence.
+        from pneumarx.shared.request_semantics import request_contract
+        requested = request_contract(question).model_dump(mode='json')
         # S2: interpret
         start = time()
         if reuse:
@@ -200,8 +205,9 @@ class IntentPreparer:
                 ),
                 self.prompt_factory.get_interpretation_user_prompt(
                     question, history, context.memory_entries
-                ),
+                ) + "\nQuestion-derived request_contract: " + json.dumps(requested),
             )
+        context.interpretation['request_contract'] = requested
         from pneumarx.shared.duration import requested_duration
         duration = requested_duration(question)
         if duration:
@@ -214,6 +220,7 @@ class IntentPreparer:
         self._retrieve(context, candidate_tables)
         if hasattr(self, '_case_metadata'):
             context.retrieval['metadata_case_audit'] = self._case_metadata[1]
+            context.retrieval['event_link_audit'] = self._event_link_audit
         context.timings["retrieve"] = time() - start
 
         # S3b: code grounding (MIMIC): codes that actually occur, from dictionaries + UMLS
@@ -420,7 +427,7 @@ class IntentPreparer:
         columns = {t.name: {c.name for c in t.columns} for t in context.tables}
         context.join_paths = context.profile.key_join_paths(columns, list(columns))
         context.join_hints = "\n".join(
-            f"- {p.left_table}.{p.left_column} = {p.right_table}.{p.right_column}"
+            f"- {p.left_table}.{p.left_column} = {p.right_table}.{p.right_column}" + (f" ONLY WHEN {p.condition}" if p.condition else '')
             for p in context.join_paths)
 
     def _ground(self, context, adjustment_request=None):

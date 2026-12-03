@@ -43,6 +43,12 @@ class EvidenceReviewer:
                         raise ValueError('Invalid explicit numeric_range in validation contract')
                     if valid_number and value is not None:
                         record('numeric_range', bounds[0] <= float(value) <= bounds[1], {'range': bounds})
+        contract = request.intent_spec.get('request_contract')
+        if contract:
+            from pneumarx.shared.request_semantics import contract_sql_issues
+            problems = contract_sql_issues(request.query_plan.sql, contract, request.intent_spec.get('tables'),
+                join_paths=request.intent_spec.get('join_paths'), parameters=request.query_plan.parameters)
+            record('request_contract_sql', not problems, {'issues': problems, 'contract': contract})
         duration = request.intent_spec.get('duration_spec')
         if duration:
             from pneumarx.shared.duration import duration_sql_issues

@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 from pneumarx.contracts.intent_belief import IntentBeliefState
+from pneumarx.contracts.request import RequestContract
 
 INTENT_SPEC_VERSION = "0.1"
 
@@ -131,6 +132,10 @@ class JoinPath(BaseModel):
     left_column: str
     right_table: str
     right_column: str
+    discriminator_column: str | None = None
+    discriminator_value: str | None = None
+    condition: str | None = None
+    provenance: str | None = None
     score: float = 0.0  # From join path discovery; a hint, not a verified key
 
 
@@ -163,6 +168,7 @@ class IntentSpec(BaseModel):
     temporal_constraints: dict[str, Any] = Field(default_factory=dict)
     observation_selection: ObservationSelection | None = None
     duration_spec: DurationSpec | None = None
+    request_contract: RequestContract | None = None
     capability_assessment: CapabilityAssessment | None = None
     intent_belief: IntentBeliefState | None = None
 
@@ -271,6 +277,7 @@ class IntentSpec(BaseModel):
             "assumptions": self.assumptions,
             "query_conventions": self.query_conventions,
             **({"duration_spec": self.duration_spec.model_dump()} if self.duration_spec else {}),
+            **({"request_contract": self.request_contract.model_dump()} if self.request_contract else {}),
             **({"observation_selection": self.observation_selection.model_dump()} if self.observation_selection else {}),
             **({"capability_assessment": self.capability_assessment.model_dump()} if self.capability_assessment else {}),
         }

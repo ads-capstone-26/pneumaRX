@@ -4,6 +4,7 @@ These define scope/precision, never benchmark-specific answers or patient rules.
 """
 
 from pneumarx.shared.output_contract import OUTPUT_VALUE_RULES
+from pneumarx.shared.request_semantics import REQUEST_RULES
 
 MICROBIOLOGY_TIME_RULE = (
     "Apply time fallback rules only to columns present in the supplied schema. Do not assume "
@@ -83,3 +84,5 @@ Observation and capability rules:
 
 from pneumarx.shared.duration import DURATION_RULES
 QUERY_SEMANTICS += "\n\n" + DURATION_RULES + "\nMetadata provenance: use loaded-snapshot verified text case where supplied. Inherited examples from another dataset are not a storage constraint. Preserve original stored case unless a user explicitly requests a transformation. A documented metadata conflict should be disclosed; it does not itself invalidate an otherwise correct source value. Keep checking actual filters, code identity and explicit output requirements."
+
+QUERY_SEMANTICS += "\n\n" + REQUEST_RULES

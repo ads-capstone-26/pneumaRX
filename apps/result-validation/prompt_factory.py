@@ -58,7 +58,11 @@ even when quoting a number, boolean, null, array or object. For example:
 {"path": "/execution_result/rows/0/answer", "quote": "123"}
 {"path": "/execution_result/rows_truncated", "quote": "false"}
 Never return a raw number, boolean, array or object in the quote field. For strings,
-copy an exact excerpt; do not paraphrase. For arrays or objects, quote the COMPLETE
+copy an exact excerpt; do not paraphrase. Whitespace wrapping in descriptive metadata
+and public rules is normalized, but SQL, bound values and result values remain exact.
+For schema evidence use stable names, for example /schema_catalog/cost/description or
+/schema_catalog/patients/columns/gender/description. Do not invent table/column array indexes.
+For arrays or objects, quote the COMPLETE
 JSON value; whitespace and object key order may differ. Array indexes are zero-based:
 verify the field at that index actually contains your quote; never guess a column index.
 Use /query_plan/sql when the SQL itself provides the evidence you need.
@@ -71,6 +75,7 @@ Counterfactual NULLs are not observed NULLs. A possible NULL handling difference
 itself an error when the requested selection scope and returned value are consistent.
 Keep real null-eligibility violations, wrong scopes, filters, joins and contradictory values
 as failures; use unknown for a genuine unresolved concern rather than inventing evidence.
+Check request_contract against the original question before checking SQL against it. A declared default must not override explicit wording. In particular verify dense-rank tie levels, equal starts versus interval overlap, anchor inclusion, output grouping keys and dose multiplicity.
 Use passed only when the performed checks found no inconsistency or unresolved
 anomaly. Passed is NOT a correctness certificate or proof of population completeness.
 Use error_detected for an evidence-supported inconsistency; do not present that
@@ -87,21 +92,47 @@ def review_payload(request, checks, max_rows=20):
     intent_keys = ('question', 'dataset_name', 'intent_type', 'target_entity',
                    'aggregation_level', 'output_spec', 'concepts', 'temporal_constraints',
                    'required_tables', 'schema_mapping', 'join_paths', 'assumptions',
-                   'query_conventions', 'validation_requirements', 'observation_selection', 'capability_assessment', 'duration_spec')
+                   'query_conventions', 'validation_requirements', 'observation_selection', 'capability_assessment', 'duration_spec', 'request_contract')
     intent = {key: request.intent_spec[key] for key in intent_keys if key in request.intent_spec}
     intent['tables'] = [{key: t[key] for key in ('name', 'path', 'description', 'columns') if key in t}
                         for t in request.intent_spec.get('tables', [])]
     result = request.execution_result
     inventory = {t['name']: {c['name']: c['type'] for c in t.get('columns', [])}
                  for t in intent['tables'] if 'name' in t}
+    catalog = schema_catalog(intent.pop('tables'))
     return {'question': request.question, 'intent_spec': intent,
-            'schema_inventory': inventory,
+            'schema_inventory': inventory, 'schema_catalog': catalog,
+            'required_review_aspects': ['intent_alignment', 'output_shape', 'filters_and_codes',
+                                       'joins_and_grain', 'time_and_units', 'duplicates_and_missingness',
+                                       'result_interpretation'],
             'query_plan': {'dialect': request.query_plan.dialect, 'sql': request.query_plan.sql,
                            'parameters': request.query_plan.parameters},
             'execution_result': {'schema': result.result_schema, 'row_count': result.row_count,
                                  'rows': result.rows[:max_rows],
                                  'rows_truncated': len(result.rows) > max_rows},
             'local_checks': checks}
+
+
+def schema_catalog(tables):
+    """Named review-only evidence; never carry sample rows or reference fields."""
+    catalog = {}
+    for table in tables:
+        name = table['name']
+        if name in catalog:
+            raise ValueError('Duplicate table name in review evidence')
+        columns = {}
+        for column in table.get('columns', []):
+            key = column['name']
+            if key in columns:
+                raise ValueError('Duplicate column name in review evidence')
+            columns[key] = {k: column[k] for k in ('name', 'type', 'description') if k in column}
+        catalog[name] = {k: table[k] for k in ('name', 'path', 'description') if k in table}
+        catalog[name]['columns'] = columns
+    return catalog
+
+
+def normalized_prose(value):
+    return ' '.join(value.split())
 
 
 def evidence_matches(payload, path, quote):
@@ -120,6 +151,15 @@ def evidence_matches(payload, path, quote):
     except (KeyError, IndexError, ValueError, TypeError):
         return False
     if isinstance(value, str):
+        # Normalize presentation whitespace only in descriptive metadata/rules.
+        # Do not fuzzy-match, search other paths, case-fold, or change SQL literals.
+        descriptive = (path.startswith('/schema_catalog/') and path.endswith('/description')) or (
+            path.startswith('/intent_spec/') and (
+                path.endswith('/description') or path.endswith('/public_rules') or
+                '/query_conventions/' in path))
+        if descriptive:
+            normalized_quote = normalized_prose(quote)
+            return bool(normalized_quote) and normalized_quote in normalized_prose(value)
         return quote in value
     # Compare complete JSON values, not their display formatting or substrings.
     # Canonical encoding also distinguishes bools from integers (True == 1 in Python).
