@@ -1,61 +1,61 @@
-# 精简实验报告
+# Evaluation summary
 
-## 2026-11-30：原生 Seeker 与当前 RX 小样本对比
+## 2026-11-30: Small-sample comparison of native Seeker and current RX
 
-从本地官方 EHRSQL 2024 MIMIC-IV demo 资料分层抽取 8 题（6 可回答、2 不可回答），排除此前运行的精确问题和精确模板；不是完全模板族留出，也不包含 EHRAgent。两组均使用 gpt-6.1-terra、seed 42、相同数据库快照与公开背景。RX 为默认 `single` 策略并保留完整 hybrid 复核；Seeker 为原生 conductor/materializer 流程。参考答案与意图标签在模型运行时隔离。
+Eight questions (six answerable and two unanswerable) were selected by stratified sampling from the local official EHRSQL 2024 MIMIC-IV demo materials, excluding exact questions and exact templates used in earlier runs. This was not a complete holdout of template families and did not include EHRAgent. Both systems used gpt-6.1-terra, seed 42, the same database snapshot, and the same public background information. RX used the default `single` strategy with full hybrid review; Seeker used its native conductor/materializer workflow. Reference answers and intent labels were withheld during model execution.
 
-| 指标 | Seeker | RX |
+| Metric | Seeker | RX |
 |---|---:|---:|
-| 可回答题严格原生答案正确 | 2/6（33.3%） | 4/6（66.7%） |
-| 初次主计划全部已核验意图约束通过 | 6/8 | 6/8 |
-| 终态全部已核验意图约束通过 | 6/8 | 6/8 |
-| 可回答题错误拒答 | 0/6 | 1/6 |
-| 不可回答题能力判断正确（离线语义核验） | 2/2 | 2/2 |
-| 正式 LLM 调用 | 60 | 31 |
-| 正式 LLM token | 422,377 | 157,560 |
+| Strict native-answer correctness on answerable questions | 2/6 (33.3%) | 4/6 (66.7%) |
+| All verified intent constraints satisfied in the first main plan | 6/8 | 6/8 |
+| All verified intent constraints satisfied in the final state | 6/8 | 6/8 |
+| Incorrect refusals on answerable questions | 0/6 | 1/6 |
+| Correct answerability judgments on unanswerable questions (offline semantic review) | 2/2 | 2/2 |
+| LLM calls in the reported runs | 60 | 31 |
+| LLM tokens in the reported runs | 422,377 | 157,560 |
 
-RX 严格答案正确率高 33.3 个百分点，正式 LLM token 少 62.70%，调用次数少 48.3%。严格评分使用冻结比较器直接比较原生结果，不投影额外列、不从最终文字人工提取数值。两项 RX 独赢主要是单值/时间单列输出契约收益，不能解释为意图理解优势。成对差异为 RX 独赢 2 题、Seeker 独赢 0 题，exact McNemar p=0.50，样本不足以支持显著提升结论。
+RX's strict answer accuracy was 33.3 percentage points higher, with 62.70% fewer LLM tokens and 48.3% fewer calls in the reported runs. Strict scoring compared native results directly using a frozen comparator, without dropping extra columns or manually extracting values from the final text. The two questions answered correctly only by RX mainly reflected the output contract for scalar or single-column time results, rather than an advantage in intent understanding. The paired outcomes were two RX-only wins and zero Seeker-only wins, with exact McNemar p=0.50; the sample does not support a statistically significant improvement.
 
-意图结果来自运行前冻结的 41 项语义要求及离线单一评审者辅助核验，尚无双人独立裁决；逐项通过数 Seeker 39/41、RX 35/41（另有 3 项不一致、3 项提前拒答后缺乏可核验证据）。Seeker 的首次主计划之前可能已有 assumption_check；两组检索机制也不同，因此本轮不是只切换 IntentSpec 的因果消融，未验证实验性 joint 策略或队友的概率计算公式。
+Intent results used 41 semantic requirements frozen before execution and an offline review assisted by a single reviewer, without independent adjudication by two reviewers. Individual requirements passed were 39/41 for Seeker and 35/41 for RX; RX also had three mismatches and three requirements without verifiable evidence after early refusal. Seeker may perform an `assumption_check` before its first main plan, and the systems use different retrieval mechanisms. This comparison therefore was not a causal ablation that changed only IntentSpec, and it did not validate the experimental joint strategy or the team's probability formula.
 
-RX 剩余问题包括费用事件关联导致的错误拒答，以及双方都未符合基准并列排名约定。冻结拒答正则漏识别 Seeker 一题被动表达，原自动评分为 1/2；上表 2/2 明确来自单独的离线语义核验，不将解析器漏判算成 RX 的优势。部分正确结果保留 insufficient_evidence 和限制说明，未强制改成复核 passed。
+Remaining RX issues included an incorrect refusal caused by linking cost events; both systems also failed to follow the benchmark's tied-ranking convention. The frozen refusal regex missed a passive construction in one Seeker answer, yielding an original automatic score of 1/2. The 2/2 in the table comes explicitly from a separate offline semantic review, so the parser miss is not counted as an RX advantage. Some correct results retained `insufficient_evidence` and limitations rather than being forced to `passed`.
 
-16 份正式结果的 91 次 LLM 调用 usage 完整。Seeker 另有 248 个查询 embedding token；历史索引成本未计入。基础设施中断和网络超时的额外已知 token 共 32,724，另有 3 次调用缺 usage，均单独留档，不混入正式性能表，也不假定未报告调用免费。完整记录保存在本地 `output/intent-seeker-rx-pilot-20261130/`，不随此精简分支发布。
+Usage records were complete for all 91 LLM calls across the 16 reported results. Seeker also used 248 query-embedding tokens; historical indexing costs were not included. Infrastructure interruptions and network timeouts incurred another 32,724 known tokens, while three additional calls lacked usage records. These were logged separately, excluded from the reported performance table, and not assumed to be free. Full records are stored locally in `output/intent-seeker-rx-pilot-20261130/` and are not distributed with this minimal branch.
 
-## 通用修复的开发题回归
+## Regression checks on development questions after general fixes
 
-以下均为选定的已知开发题，不是新增独立测试集；仅比较 RX 修复前后，不与 Seeker 混用。
+The following checks used selected, known development questions, not new independent test sets. They compare RX before and after fixes and should not be combined with the Seeker comparison.
 
-| 修复范围 | 严格原生答案正确：前 → 后 | 其他结果 |
+| Fix scope | Strict native-answer correctness: before → after | Other results |
 |---|---:|---|
-| 检索遗漏和复核误拦截，6 题 | 0/6 → 6/6 | 错误拒答 6/6 → 0/6；token 102,154 → 124,223；复核 passed 为 5/6 |
-| 日期/时间与空结果输出，4 题 | 0/4 → 4/4 | 无人工提取；token 125,986 → 130,578；3 题保留 insufficient_evidence |
-| 连续时间差、列名和大小写元数据，6 题，默认 single | 5/6 → 6/6 | 初次意图约束通过 5/6 → 6/6；token 165,693 → 182,462 |
-| 同一组 6 题，实验性 joint | 3/6 → 5/6 | 初次意图约束通过 6/6 → 4/6，仍有 1/6 错误拒答；token 165,487 → 201,573 |
+| Retrieval omissions and incorrect review blocking, six questions | 0/6 → 6/6 | Incorrect refusals 6/6 → 0/6; tokens 102,154 → 124,223; review passed on 5/6 |
+| Date/time and empty-result output, four questions | 0/4 → 4/4 | No manual extraction; tokens 125,986 → 130,578; three retained `insufficient_evidence` |
+| Continuous time differences, column names, and case-sensitivity metadata, six questions, default single strategy | 5/6 → 6/6 | Initial intent constraints satisfied on 5/6 → 6/6; tokens 165,693 → 182,462 |
+| The same six questions, experimental joint strategy | 3/6 → 5/6 | Initial intent constraints satisfied on 6/6 → 4/6; incorrect refusals remained at 1/6; tokens 165,487 → 201,573 |
 
-以上不能合并为一份总体正确率，也不能把 joint 的最终答案改善说成意图识别改善。通用修复没有按题号写规则；生产逻辑不读取参考答案，保留复核和有限修复。提交前本地离线回归：328 项测试通过。
+These results cannot be pooled into an overall accuracy, and the improvement in final answers under the joint strategy should not be described as improved intent recognition. The general fixes do not use question-ID-specific rules. Production logic does not read reference answers and retains review and bounded repair. The local offline regression suite passed 328 tests before that commit.
 
-## 2026-11-08：历史 24 题受控开发实验
+## 2026-11-08: Historical controlled development experiment with 24 questions
 
-实验日期：2026-11-08。模型：gpt-6.1-terra。24 道 EHRSQL 风格定向题（18 可回答、6 不可回答），原版 Seeker、Direct SQL、受控 RX 各运行一次，共 72 次。参考结果由 SQL 与 Pandas 独立交叉核对，题目、数据与候选证据保持一致。
+Experiment date: 2026-11-08. Model: gpt-6.1-terra. Native Seeker, Direct SQL, and controlled RX each ran once on 24 targeted EHRSQL-style questions (18 answerable and six unanswerable), for 72 runs in total. Reference results were independently cross-checked with SQL and Pandas, keeping questions, data, and candidate evidence consistent.
 
-| 组 | 正确交付 /18 | 正确拒答 /6 | LLM token | 平均每题耗时 |
+| System | Correct answers delivered /18 | Correct refusals /6 | LLM tokens | Mean time per question |
 |---|---:|---:|---:|---:|
-| Seeker | 16（严格格式/精度） | 6 | 1,371,006 | 22.98 秒 |
-| Direct，无 IntentSpec | 18 | 6 | 171,664 | 3.13 秒 |
-| RX，复核前 | 18 | 6 | 348,338 | 22.21 秒 |
-| RX，复核后 | 18 | 6 | 449,401 | 32.64 秒 |
+| Seeker | 16 (strict format/precision) | 6 | 1,371,006 | 22.98 seconds |
+| Direct, without IntentSpec | 18 | 6 | 171,664 | 3.13 seconds |
+| RX, before review | 18 | 6 | 348,338 | 22.21 seconds |
+| RX, after review | 18 | 6 | 449,401 | 32.64 seconds |
 
-RX 前后为同一次执行的两个阶段，成本不能相加。token 包含全部题及拒答，不含 embedding 与启动失败。
+The RX before-review and after-review entries are two stages of the same execution; their costs must not be added together. Token counts cover all questions, including refusals, but exclude embeddings and startup failures.
 
-**修复效果：** 修复同结构表元数据丢失和评测格式指令干扰后，RX 从 16/18 恢复到 18/18；含复核 token 从 437,587 增至 449,401（+2.7%）。简单查询、多表、时间聚合三层均为 6/6，原先多表层为 4/6。
+**Effect of fixes:** After fixing metadata loss for tables with identical structures and interference from evaluation-format instructions, RX recovered from 16/18 to 18/18. Token usage including review increased from 437,587 to 449,401 (+2.7%). Simple queries, multi-table queries, and temporal aggregation each reached 6/6; the multi-table group had previously scored 4/6.
 
-**成本与准确率：** RX 比 Seeker 节省 67.2% token，但成本是 Direct 的 2.62 倍。Direct 同样全部答对，因此尚未证明 IntentSpec 提高生成准确率。
+**Cost and accuracy:** RX used 67.2% fewer tokens than Seeker but 2.62 times as many as Direct. Direct also answered every question correctly, so these results did not establish that IntentSpec improved generation accuracy.
 
-**Seeker 评分说明：** 原生文字回答由本地离线转录核对，不从中间结果补数。两项严格失分来自额外诊断列和最终数值舍入；按明确的目标列核查，两题计算值均正确。若只评价请求的计算值，三组均为 18/18；不能将格式差异解释成 RX 的 SQL 语义优势。
+**Seeker scoring:** Native text answers were checked through local offline transcription, without filling in values from intermediate results. The two strict mismatches involved extra diagnosis columns and rounding in the final answer. Both computed values were correct when checked against the explicitly requested columns. If only the requested computed values were scored, all three systems would reach 18/18; formatting differences should not be interpreted as an RX advantage in SQL semantics.
 
-**复核：** 本轮 18 个正确候选全部通过，误拦截 0/18，额外消耗 101,063 token。没有自然错误候选，错误拦截率不可估计。修复前另有 16 个正确/构造错误输入：拦截 8/8 错误、误拦截 0/8 正确结果；这是历史补充实验，本轮未重复，不能外推为普遍 100% 拦截率。
+**Review:** All 18 correct candidates passed review, with 0/18 incorrectly blocked and an additional 101,063 tokens used. There were no naturally incorrect candidates, so an error-detection rate could not be estimated. A separate pre-fix check used 16 correct or deliberately erroneous inputs: it blocked 8/8 errors and incorrectly blocked 0/8 correct results. This was a historical supplementary experiment, not repeated in this run, and does not establish a general 100% error-detection rate.
 
-**边界与可核查性：** 这是同一开发题集的修复回归，不是官方 EHRSQL 或未见题验证。受控 RX 使用冻结候选，关闭 UMLS、记忆和上游调整；保留一次 SQL 修复和 hybrid reviewer。单次运行的成本、时间与模型输出可能波动。完整请求、SQL、结果、源码/输入哈希与 token 账本保留在本地，不随本分支发布。
+**Scope and traceability:** This was a regression check on the same development questions, not an official EHRSQL evaluation or validation on unseen questions. Controlled RX used frozen candidates with UMLS, memory, and upstream adjustment disabled, while retaining one SQL repair attempt and the hybrid reviewer. Costs, timing, and model output may vary across runs. Full requests, SQL, results, source/input hashes, and token accounting records remain local and are not distributed with this branch.
 
-**本次额外开销：** 正式 LLM 1,992,071 token；本地注册失败后重试额外 17,337；embedding 822，已记录总计 2,010,230。另有沙箱连接失败未返回 usage，单独留档，不假定实际计费为零。
+**Additional cost accounting:** The reported runs used 1,992,071 LLM tokens; retries after local registration failures added 17,337, and embeddings added 822, for a recorded total of 2,010,230. Sandbox connection failures without usage records were logged separately and were not assumed to incur zero charges.
